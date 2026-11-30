@@ -1,0 +1,10 @@
+name: garnet-input
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+description: Backend-neutral devices, remappable actions and the ECS input plugin
+dependencies:
+  garnet-ecs:
+    path: ../ecs
+  garnet-math:
+    path: ../math
