@@ -313,6 +313,8 @@ module Garnet::Input
   end
 end
 
+require "./garnet-input/haptics"
+require "./garnet-input/pointer"
 require "./garnet-input/gamepads"
 require "./garnet-input/keys"
 require "./garnet-input/devices"

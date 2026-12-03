@@ -3,12 +3,16 @@ module Garnet::Input
   record KeyEvent, key : Key, transition : Transition, modifiers : Modifiers = Modifiers::None
 
   # A mouse button press or release that reached gameplay, at the pointer's
-  # logical position.
+  # logical position. *pointer* says which device pressed (a pen tip presses
+  # the left button) with its pressure and tilt.
   record MouseButtonEvent, button : MouseButton, transition : Transition, x : Float32, y : Float32,
-    modifiers : Modifiers = Modifiers::None
+    modifiers : Modifiers = Modifiers::None, pointer : PointerInfo = PointerInfo::MOUSE
 
-  # Pointer movement in logical coordinates.
-  record MouseMoveEvent, x : Float32, y : Float32, dx : Float32, dy : Float32
+  # Pointer movement in logical coordinates, with the device's pressure and
+  # tilt in *pointer*. A pen that changes pressure without moving reports a
+  # move with zero delta.
+  record MouseMoveEvent, x : Float32, y : Float32, dx : Float32, dy : Float32,
+    pointer : PointerInfo = PointerInfo::MOUSE
 
   # Wheel or trackpad scrolling in lines. Positive *dy* scrolls up (away from
   # the user) and positive *dx* scrolls right, at logical pointer *x*, *y*.
@@ -18,7 +22,10 @@ module Garnet::Input
   record TextEvent, text : String
 
   # A touch contact in logical coordinates. *id* is stable for one contact.
-  record TouchEvent, id : UInt64, phase : TouchPhase, x : Float32, y : Float32
+  # *pointer* tells a finger from a pen (Apple Pencil) and carries force and
+  # tilt where the screen reports them.
+  record TouchEvent, id : UInt64, phase : TouchPhase, x : Float32, y : Float32,
+    pointer : PointerInfo = PointerInfo::TOUCH
 
   # The host window gained or lost input focus.
   record FocusEvent, focused : Bool
@@ -120,6 +127,35 @@ module Garnet::Input
     getter wheel_y = 0_f32
     # Reports whether a position has been reported since the pointer entered.
     getter? inside = false
+    # The device behind the latest pointer event, with its pressure and tilt.
+    # A mouse reads pressure 1 while its left button is held, else 0.
+    getter pointer : PointerInfo = PointerInfo::MOUSE
+
+    # Pressure of the latest pointer event, from 0 to 1. See `#pointer`.
+    def pressure : Float32
+      @pointer.pressure
+    end
+
+    # Pen tilt of the latest pointer event in degrees. See `PointerInfo`.
+    def tilt_x : Float32
+      @pointer.tilt_x
+    end
+
+    # :ditto:
+    def tilt_y : Float32
+      @pointer.tilt_y
+    end
+
+    # The kind of device behind the latest pointer event.
+    def pointer_type : PointerType
+      @pointer.type
+    end
+
+    # Reports whether the latest pointer device is near the surface (always
+    # true for a mouse).
+    def in_range? : Bool
+      @pointer.in_range
+    end
 
     # Pointer position as a vector, in logical coordinates.
     def position : Garnet::Math::Vec2
@@ -135,6 +171,7 @@ module Garnet::Input
     def wheel : Garnet::Math::Vec2
       Garnet::Math::Vec2.new(@wheel_x, @wheel_y)
     end
+
     @held = 0_u8
     @pressed = 0_u8
     @released = 0_u8
@@ -172,6 +209,10 @@ module Garnet::Input
       @inside = false
     end
 
+    protected def point_with(info : PointerInfo) : Nil
+      @pointer = info
+    end
+
     protected def scroll(dx : Float32, dy : Float32) : Nil
       @wheel_x += dx
       @wheel_y += dy
@@ -190,7 +231,9 @@ module Garnet::Input
   end
 
   # One active touch contact.
-  record Touch, id : UInt64, x : Float32, y : Float32, start_x : Float32, start_y : Float32 do
+  # *pointer* is the latest pressure, tilt and device type of the contact.
+  record Touch, id : UInt64, x : Float32, y : Float32, start_x : Float32, start_y : Float32,
+    pointer : PointerInfo = PointerInfo::TOUCH do
     # Current contact position as a vector.
     def position : Garnet::Math::Vec2
       Garnet::Math::Vec2.new(x, y)
@@ -241,22 +284,22 @@ module Garnet::Input
     protected def apply(event : TouchEvent) : Nil
       case event.phase
       in .begin?
-        touch = Touch.new(event.id, event.x, event.y, event.x, event.y)
+        touch = Touch.new(event.id, event.x, event.y, event.x, event.y, event.pointer)
         @active[event.id] = touch
         @began << touch
       in .move?
         if touch = @active[event.id]?
-          @active[event.id] = touch.copy_with(x: event.x, y: event.y)
+          @active[event.id] = touch.copy_with(x: event.x, y: event.y, pointer: event.pointer)
         end
       in .end?, .cancel?
         if touch = @active.delete(event.id)
-          @ended << touch.copy_with(x: event.x, y: event.y)
+          @ended << touch.copy_with(x: event.x, y: event.y, pointer: event.pointer)
         end
       end
     end
 
     protected def cancel_all(& : TouchEvent ->) : Nil
-      @active.values.each { |touch| yield TouchEvent.new(touch.id, :cancel, touch.x, touch.y) }
+      @active.values.each { |touch| yield TouchEvent.new(touch.id, :cancel, touch.x, touch.y, touch.pointer.copy_with(pressure: 0_f32)) }
     end
   end
 
@@ -281,8 +324,10 @@ module Garnet::Input
     getter mouse = Mouse.new
     # Touch contacts.
     getter touches = Touches.new
-    # Connected standard gamepads.
-    getter gamepads = Gamepads(Gamepad).new
+    # Haptic output (rumble) for the gamepads. See `Haptics`.
+    getter haptics = Haptics.new
+    # Connected standard gamepads. Each one rumbles through `#haptics`.
+    getter gamepads : Gamepads(Gamepad)
     # Text typed this frame that no interceptor claimed.
     getter text = ""
     # Reports whether the host window has input focus.
@@ -322,6 +367,14 @@ module Garnet::Input
     @virtual_pads = {} of Int32 => Tuple(UInt16, StaticArray(Float32, 6))
     @replay_pointer : Tuple(Float32, Float32)? = nil
     @text_buffer = IO::Memory.new
+    # Whether the left button is physically down, claimed or not; a mouse's
+    # pressure follows it.
+    @left_down = false
+
+    def initialize
+      haptics = @haptics
+      @gamepads = Gamepads(Gamepad).new { Gamepad.new.tap(&.haptics = haptics) }
+    end
 
     # Returns the number of completed `#update` calls.
     getter frame = 0_u64
@@ -331,12 +384,14 @@ module Garnet::Input
       @queue << KeyEvent.new(key, transition, modifiers) if @live
     end
 
-    # Queues a pointer position in logical coordinates.
-    def mouse_move(x : Number, y : Number) : Nil
+    # Queues a pointer position in logical coordinates. Hosts with pens pass
+    # the pen's *pointer* info (see `PointerInfo.pen`); a mouse's pressure is
+    # filled in from its left button.
+    def mouse_move(x : Number, y : Number, pointer : PointerInfo = PointerInfo::MOUSE) : Nil
       return unless @live
       x, y = x.to_f32, y.to_f32
       return unless x.finite? && y.finite?
-      @queue << MouseMoveEvent.new(x, y, 0_f32, 0_f32)
+      @queue << MouseMoveEvent.new(x, y, 0_f32, 0_f32, pointer.clamped)
     end
 
     # Reports that the pointer left the window.
@@ -345,8 +400,11 @@ module Garnet::Input
     end
 
     # Queues a mouse button transition at the last reported pointer position.
-    def mouse_button(button : MouseButton, transition : Transition, modifiers : Modifiers = Modifiers::None) : Nil
-      @queue << MouseButtonEvent.new(button, transition, 0_f32, 0_f32, modifiers) if @live
+    # A pen tip touching down presses `MouseButton::Left` with its *pointer*
+    # info.
+    def mouse_button(button : MouseButton, transition : Transition, modifiers : Modifiers = Modifiers::None,
+                     pointer : PointerInfo = PointerInfo::MOUSE) : Nil
+      @queue << MouseButtonEvent.new(button, transition, 0_f32, 0_f32, modifiers, pointer.clamped) if @live
     end
 
     # Queues scrolling in lines. Positive *dy* scrolls up.
@@ -359,9 +417,10 @@ module Garnet::Input
       @queue << TextEvent.new(value.to_s) if @live
     end
 
-    # Queues a touch transition in logical coordinates.
-    def touch(id : UInt64, phase : TouchPhase, x : Number, y : Number) : Nil
-      @queue << TouchEvent.new(id, phase, x.to_f32, y.to_f32) if @live
+    # Queues a touch transition in logical coordinates. *pointer* carries
+    # force, tilt and the pen type for a stylus on the screen.
+    def touch(id : UInt64, phase : TouchPhase, x : Number, y : Number, pointer : PointerInfo = PointerInfo::TOUCH) : Nil
+      @queue << TouchEvent.new(id, phase, x.to_f32, y.to_f32, pointer.clamped) if @live
     end
 
     # Queues a focus change. Losing focus releases held keys, buttons,
@@ -445,8 +504,17 @@ module Garnet::Input
     end
 
     # Returns the input captured since `#record`, or `nil` when not recording.
+    #
+    # Each tick also lists the rumble requests (`Tick#haptics`) gameplay made
+    # during its frame, so a spec can assert that a replay rumbles the same
+    # way. They are output: a replay does not play them back.
     def recording : Tape?
-      @recording.try { |ticks| Tape.new(ticks) }
+      @recording.try do |ticks|
+        current = @haptics.requests
+        ticks = ticks.dup
+        ticks[-1] = ticks[-1].with_haptics(current) unless ticks.empty? || current.empty?
+        Tape.new(ticks)
+      end
     end
 
     # Stops capturing and returns the recorded tape.
@@ -490,6 +558,7 @@ module Garnet::Input
       @pad_events.clear
       @connections.clear
       @text_buffer.clear
+      record_haptics(@haptics.begin_frame)
       feed_replay
       record_frame if @recording
       @queue.each do |event|
@@ -502,8 +571,11 @@ module Garnet::Input
             yield event
           end
         in MouseButtonEvent
-          positioned = event.copy_with(x: @mouse.x, y: @mouse.y)
           next if event.transition.repeat?
+          @left_down = event.transition.press? if event.button.left?
+          pointer = pressure(event.pointer)
+          @mouse.point_with(pointer)
+          positioned = event.copy_with(x: @mouse.x, y: @mouse.y, pointer: pointer)
           # Interceptors see releases (to end their own presses); gameplay
           # gets the release only if it got the press.
           claimed?(positioned) if event.transition.release?
@@ -513,7 +585,9 @@ module Garnet::Input
           end
         in MouseMoveEvent
           dx, dy = @mouse.move(event.x, event.y)
-          moved = event.copy_with(dx: dx, dy: dy)
+          pointer = pressure(event.pointer)
+          @mouse.point_with(pointer)
+          moved = event.copy_with(dx: dx, dy: dy, pointer: pointer)
           claimed?(moved)
           yield moved
         in ScrollEvent
@@ -570,6 +644,20 @@ module Garnet::Input
       @raw_pads[id]?
     end
 
+    # A mouse presses with 1 while its left button is down; pens and
+    # touches report their own pressure.
+    private def pressure(pointer : PointerInfo) : PointerInfo
+      return pointer unless pointer.type.mouse?
+      pointer.copy_with(pressure: @left_down ? 1_f32 : 0_f32)
+    end
+
+    # Attaches the rumble requests of the frame that just ended to its tick.
+    private def record_haptics(requests : Array(HapticRequest)) : Nil
+      return if requests.empty?
+      ticks = @recording || return
+      ticks[-1] = ticks[-1].with_haptics(requests) unless ticks.empty?
+    end
+
     private def claimed?(event : Event) : Bool
       @interceptors.any? { |(handle, block)| !handle.closed? && block.call(event) }
     end
@@ -579,9 +667,11 @@ module Garnet::Input
         @keyboard.apply(key, :release, Modifiers::None)
         yield KeyEvent.new(key, :release)
       end
+      @left_down = false
+      @mouse.point_with(@mouse.pointer.copy_with(pressure: 0_f32))
       @button_route.cancel.each do |button|
         @mouse.apply(button, :release)
-        yield MouseButtonEvent.new(button, :release, @mouse.x, @mouse.y)
+        yield MouseButtonEvent.new(button, :release, @mouse.x, @mouse.y, pointer: @mouse.pointer)
       end
       @touches.cancel_all { |cancel| @touches.apply(cancel); yield cancel }
       @claimed_touches.clear
@@ -608,6 +698,7 @@ module Garnet::Input
       @gamepads.blur unless @focused
       @gamepads.drain_connections do |id, connected|
         @connections << GamepadEvent.new(id, connected)
+        @haptics.support(id, HapticFeatures::None) unless connected
         unless connected
           if held = @pad_held.delete(id)
             GamepadButton.each { |button| @pad_events << GamepadButtonEvent.new(id, button, false) if held.bit(button.value) == 1 }
@@ -732,7 +823,8 @@ module Garnet::Input
           # Restore the recorded pointer position if no move led there.
           position = {event.x, event.y}
           if event.x.finite? && @replay_pointer != position
-            @queue << MouseMoveEvent.new(event.x, event.y, 0_f32, 0_f32)
+            pointer = event.is_a?(MouseButtonEvent) ? event.pointer : PointerInfo::MOUSE
+            @queue << MouseMoveEvent.new(event.x, event.y, 0_f32, 0_f32, pointer)
             @replay_pointer = position
           end
         end

@@ -164,6 +164,39 @@ module Garnet::Input
       @right_trigger && @right_trigger_active
     end
 
+    # Where `#rumble` records effects. `Devices` sets it on every pad in
+    # `Devices#gamepads`; a standalone pad has none and cannot rumble.
+    property haptics : Haptics? = nil
+
+    # Asks this pad to rumble (see `Haptics#rumble`): *low* and *high* motor
+    # strengths from 0 to 1 for *duration*, plus trigger motors where the pad
+    # has them. Returns whether the pad is connected and reported it can
+    # play the effect.
+    #
+    # ```
+    # devices.gamepads[id].rumble(0.8, 0.3, 150.milliseconds)
+    # ```
+    def rumble(low : Number, high : Number, duration : Time::Span, *,
+               left_trigger : Number = 0, right_trigger : Number = 0) : Bool
+      id, haptics = @id, @haptics
+      return false unless id && haptics
+      haptics.rumble(id, low, high, duration, left_trigger: left_trigger, right_trigger: right_trigger)
+    end
+
+    # Stops this pad's rumble. Returns whether it supports any.
+    def stop_rumble : Bool
+      id, haptics = @id, @haptics
+      return false unless id && haptics
+      haptics.stop(id)
+    end
+
+    # What this pad can play, as its host reports it.
+    def haptic_features : HapticFeatures
+      id, haptics = @id, @haptics
+      return HapticFeatures::None unless id && haptics
+      haptics.features(id)
+    end
+
     def suppress_right_trigger : Nil
       @right_gate.block if @right_trigger
       @right_trigger_active = false
