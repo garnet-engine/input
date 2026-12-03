@@ -47,6 +47,28 @@ describe I::Devices do
     seen.should eq([I::KeyEvent.new(I::Key::Space, :release)] of I::Event)
   end
 
+  it "offers key releases to interceptors without letting them withhold one" do
+    devices = I::Devices.new
+    offered = [] of I::KeyEvent
+    devices.intercept do |event|
+      next false unless event.is_a?(I::KeyEvent)
+      offered << event
+      event.key.tab?
+    end
+    devices.key(:left_shift, :press)
+    devices.key(:tab, :press, I::Modifiers::Shift)
+    devices.update
+    devices.key(:tab, :release, I::Modifiers::Shift)
+    devices.key(:left_shift, :release, I::Modifiers::Shift)
+    devices.update
+    offered.map { |event| {event.key, event.transition} }.should eq([
+      {I::Key::LeftShift, I::Transition::Press}, {I::Key::Tab, I::Transition::Press},
+      {I::Key::Tab, I::Transition::Release}, {I::Key::LeftShift, I::Transition::Release},
+    ])
+    devices.keyboard.released?(I::Key::LeftShift).should be_true
+    devices.keyboard.released?(I::Key::Tab).should be_false
+  end
+
   it "tracks mouse position deltas, buttons and scroll in logical units" do
     devices = I::Devices.new
     devices.mouse_move(10, 20)
