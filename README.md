@@ -314,3 +314,10 @@ current roll as centre; `value` returns the roll from centre over `range`
 radians with a rescaled `deadzone`, clamped to -1..1 and unsmoothed, fading
 to 0 as the screen lies flat. `feed(actions, control, ...)` writes it to an
 analog control. The iOS host supplies gravity through `Garnet::IOS.motion`.
+
+## Contexts, triggers, modifiers, haptics and prompt glyphs
+
+- `MappingContext` (`garnet-input-context-v1`) groups priority-ordered button, axis and vector bindings with optional per-action `Trigger`s (`Press`, `Hold`, `Tap`, `MultiTap`, `Chord`, `Pulse`) and per-axis `Modifier`s (`Invert`, `Scale`, `Deadzone`, `Clamp`, `Curve`).
+- `ContextStack` composes active contexts by priority (`push`, `pop`, `apply`, `evaluate_triggers`, `triggered?`, `axis`).
+- `HapticPattern` (`garnet-haptic-v1`) defines dual-motor vibration envelopes sampled over time, mixed per gamepad by `HapticMixer#play` / `#rumble` / `#tick` / `#motor_speeds`.
+- `Glyphs` maps `Control`s and `ActionMap` actions to platform-specific UI prompt glyph IDs across `DeviceKind` (`KeyboardMouse`, `Xbox`, `PlayStation`, `Nintendo`, `GenericGamepad`).
