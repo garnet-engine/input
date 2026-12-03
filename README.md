@@ -126,7 +126,9 @@ unless some `Player` reads it.
 `Devices#intercept { |event| claimed }` sees raw events before gameplay, and
 `Devices#intercept_gamepads { |id, pad| pad.claim(...) }` routes pads. The UI
 plugin registers both. A claimed press never reaches gameplay; a release
-always follows a press that did, so keys never stick.
+always follows a press that did, so keys never stick. Interceptors are
+offered key and mouse releases too (to track modifiers and end their own
+presses), but cannot withhold them.
 
 ### Scripted input and replays
 

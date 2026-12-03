@@ -312,8 +312,9 @@ module Garnet::Input
   # frame's `Input` phase. Feed and update on the world owner thread.
   #
   # `#update` offers each raw event to `#intercept` handlers in registration
-  # order (the UI plugin registers one). Key releases are not offered; mouse
-  # releases are offered but cannot be withheld. A claimed press never reaches
+  # order (the UI plugin registers one). Key and mouse releases are offered
+  # (so a UI sees modifier and held-key releases) but cannot be withheld. A
+  # claimed press never reaches
   # gameplay, but a release always follows a press that did. The
   # `#keyboard`, `#mouse`, `#touches` and `#gamepads` state then reflects only
   # unclaimed input, with pressed and released edges for the current frame.
@@ -565,6 +566,9 @@ module Garnet::Input
         case event
         in KeyEvent
           next if event.key.unknown?
+          # Interceptors see releases too; gameplay gets the release only if
+          # it got the press.
+          claimed?(event) if event.transition.release? && @focused
           forward = @key_route.forward?(event.key, event.transition) { !@focused || claimed?(event) }
           if forward
             @keyboard.apply(event.key, event.transition, event.modifiers)
