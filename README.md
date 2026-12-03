@@ -140,13 +140,15 @@ tape = Garnet::Input::Tape.build do |script|
   script.pointer(200, 90).scroll(0, -1).wait
   script.text("4815").tap(:enter)          # typed text, then a key
   script.touch(1, :begin, 40, 300).wait.touch(1, :end, 90, 300).wait
+  script.pen_down(50, 50, 0.4, tilt_x: 20).wait.pen(60, 52, 0.7).wait.pen_up(60, 52)
 end
 plugin.replay(tape)  # drives Devices, UI claims and actions like live play
 plugin.record        # later: plugin.recording.to_json
 ```
 
 A recording captures keys with modifiers, pointer moves, mouse buttons and
-scrolling at their positions, typed text, touches, focus changes and pads.
+scrolling at their positions (with pen pressure and tilt), typed text,
+touches, focus changes and pads, plus each frame's rumble requests.
 Tapes are saved as version 2 JSON, which stores only frames with input and,
 for pads, only the axes that changed; version 1 tapes still load.
 `GamepadSample.reading(move_x, move_y)` builds the raw sample whose sticks
@@ -162,6 +164,51 @@ window or headless. Claims depend on the UI's current state, so record and
 replay with the same UI plugins at the same `Scene::Screen` size: a headless
 world without a `Scene::Screen` resource never lays the UI out, so it claims
 nothing and a tape recorded there can diverge in a window.
+
+### Rumble
+
+```crystal
+devices = world.resource(Garnet::Input::Devices)
+pad = devices.gamepads[id]
+pad.rumble(0.8, 0.3, 150.milliseconds)               # low, high motors
+pad.rumble(0, 0, 80.milliseconds, right_trigger: 1)  # Xbox trigger motor
+pad.stop_rumble
+pad.haptic_features # => HapticFeatures::Rumble | TriggerRumble, or None
+```
+
+`Devices#haptics` records each request (`Haptics#requests` lists those since
+the last `update`); nothing plays inside the world. After each frame the
+host's `HapticsDriver#sync` plays new requests through a platform
+`HapticOutput`, stops each effect when its duration ends, stops everything
+while the window is unfocused, and reports each pad's `HapticFeatures`.
+`rumble` returns whether the pad can play the effect, but the request is
+recorded either way, so a headless spec can assert it. `Devices#record`
+writes each frame's requests into the tape (`Tick#haptics`, `Tape#haptics`)
+so a spec can check that a replay rumbles the same way; replays don't play
+them back.
+
+Backends: `garnet-platform-glfw` (SDL3 on every desktop, XInput on Windows,
+GameController on macOS) and the iOS host (GameController). See their
+READMEs for coverage.
+
+### Pens and pointer pressure
+
+Pointer events carry a `PointerInfo`: `type` (`Mouse`, `Pen`, `Touch` or
+`Eraser`), `pressure` from 0 to 1, `tilt_x` and `tilt_y` in degrees (-90 to
+90, as in W3C Pointer Events) and `in_range`. `MouseMoveEvent`,
+`MouseButtonEvent` and `TouchEvent` have a `pointer` field, `Mouse#pointer`
+(with `pressure`, `tilt_x`, `tilt_y`, `pointer_type` and `in_range?`) holds
+the latest one, and each `Touch` keeps its own.
+
+A pen on a tablet drives the pointer like a mouse: its tip presses
+`MouseButton::Left`, and pressure-only changes arrive as moves with zero
+delta. A mouse reads pressure 1 while its left button is held and 0
+otherwise, so brush code can read `mouse.pressure` without caring which
+device drew. A touch without force sensing reads 1 while in contact. Hosts
+pass pen samples through `Devices#mouse_move`, `#mouse_button` and `#touch`
+(`PointerInfo.pen(pressure, tilt_x, tilt_y)`; `PointerInfo.tilt(altitude,
+azimuth)` converts Apple Pencil angles). Tapes record pointer info, and
+`TapeBuilder#pen`, `#pen_down` and `#pen_up` script strokes.
 
 ## Actions without the plugin
 
