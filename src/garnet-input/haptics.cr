@@ -7,6 +7,10 @@ module Garnet::Input
     # Motors in the triggers (`Rumble#left_trigger`, `Rumble#right_trigger`),
     # as on Xbox One and Series controllers.
     TriggerRumble
+    # Controllable RGB light bar / player LED (DualSense, DualShock 4, etc.).
+    LED
+    # Adaptive resistance triggers (DualSense).
+    AdaptiveTriggers
   end
 
   # One rumble effect: motor strengths from 0 to 1 held for *duration*.
@@ -56,9 +60,13 @@ module Garnet::Input
   class Haptics
     @features = {} of Int32 => HapticFeatures
     @requests = [] of HapticRequest
+    @leds = {} of Int32 => ControllerLED
+    @trigger_effects = {} of Tuple(Int32, TriggerSide) => TriggerEffect
     # Requests made since this `Haptics` was created; drivers use it to
     # find the ones they haven't played.
     getter sequence = 0_u64
+    # Monotonic revision bumped whenever an LED or adaptive trigger command changes.
+    getter accessories_sequence = 0_u64
 
     # Reports what gamepad *device* can play, as the host last reported it.
     def features(device : Int32) : HapticFeatures
@@ -97,6 +105,42 @@ module Garnet::Input
       play(device, Rumble::NONE)
     end
 
+    # Sets the RGB light bar / LED color on gamepad *device*. Returns whether
+    # the device reported `HapticFeatures::LED`.
+    def set_led(device : Int32, r : UInt8, g : UInt8, b : UInt8) : Bool
+      @leds[device] = ControllerLED.new(r, g, b)
+      @accessories_sequence += 1
+      features(device).led?
+    end
+
+    # Returns the latest requested LED color for *device*, or `nil`.
+    def led?(device : Int32) : ControllerLED?
+      @leds[device]?
+    end
+
+    # Configures an adaptive trigger resistance profile on *side* of *device*.
+    # Returns whether the device reported `HapticFeatures::AdaptiveTriggers`.
+    def set_trigger_effect(device : Int32, side : TriggerSide, effect : TriggerEffect) : Bool
+      @trigger_effects[{device, side}] = effect
+      @accessories_sequence += 1
+      features(device).adaptive_triggers?
+    end
+
+    # Returns the latest requested adaptive trigger effect for *device* and *side*, or `nil`.
+    def trigger_effect?(device : Int32, side : TriggerSide) : TriggerEffect?
+      @trigger_effects[{device, side}]?
+    end
+
+    # :nodoc:
+    protected def each_led(& : Int32, ControllerLED ->) : Nil
+      @leds.each { |device, color| yield device, color }
+    end
+
+    # :nodoc:
+    protected def each_trigger_effect(& : Int32, TriggerSide, TriggerEffect ->) : Nil
+      @trigger_effects.each { |(device, side), effect| yield device, side, effect }
+    end
+
     # Requests made since the last `Devices#update`, in order.
     def requests : Array(HapticRequest)
       @requests.dup
@@ -130,6 +174,16 @@ module Garnet::Input
     # `Rumble#duration` as a safety limit; the driver stops each effect when
     # its duration ends.
     abstract def rumble(device : Int32, rumble : Rumble) : Nil
+
+    # Sets the controller's RGB LED when supported. Backends without LED control
+    # keep this default no-op.
+    def set_led(device : Int32, color : ControllerLED) : Nil
+    end
+
+    # Configures an adaptive trigger effect when supported. Backends without
+    # adaptive triggers keep this default no-op.
+    def set_trigger_effect(device : Int32, side : TriggerSide, effect : TriggerEffect) : Nil
+    end
   end
 
   # Plays a `Haptics`' requests through a `HapticOutput`. Hosts call `#sync`
@@ -141,6 +195,7 @@ module Garnet::Input
   # and stops everything while the window is unfocused.
   class HapticsDriver
     @played = 0_u64
+    @accessories_played = 0_u64
     @active = {} of Int32 => Time::Instant
 
     def initialize(@output : HapticOutput)
@@ -170,11 +225,23 @@ module Garnet::Input
         end
       end
       @played = haptics.sequence
+      sync_accessories(haptics, connected)
       @active.reject! do |id, ends|
         next false if focused && now < ends
         @output.rumble(id, Rumble::NONE)
         true
       end
+    end
+
+    private def sync_accessories(haptics : Haptics, connected : Array(Int32)) : Nil
+      return if haptics.accessories_sequence == @accessories_played
+      haptics.each_led do |id, color|
+        @output.set_led(id, color) if connected.includes?(id) && haptics.features(id).led?
+      end
+      haptics.each_trigger_effect do |id, side, effect|
+        @output.set_trigger_effect(id, side, effect) if connected.includes?(id) && haptics.features(id).adaptive_triggers?
+      end
+      @accessories_played = haptics.accessories_sequence
     end
 
     # Stops every playing effect, for host shutdown.

@@ -347,6 +347,8 @@ module Garnet::Input
     property? pointer_lock = false
     # Host clipboard, when the platform has one.
     property clipboard : Clipboard? = nil
+    # Device family of the most recent active user input (for live prompt glyph switching).
+    getter last_device_kind : DeviceKind = DeviceKind::KeyboardMouse
 
     @queue = [] of Event
     @interceptors = [] of Tuple(Interceptor, Proc(Event, Bool))
@@ -360,6 +362,10 @@ module Garnet::Input
     @pad_held = {} of Int32 => UInt16
     @pad_events = [] of GamepadButtonEvent
     @connections = [] of GamepadEvent
+    @pad_infos = {} of Int32 => GamepadInfo
+    @pad_motions = {} of Int32 => GamepadMotion
+    @pending_drops = [] of FileDropEvent
+    @dropped_files = [] of FileDropEvent
     @live = true
     @recording : Array(Tick)? = nil
     @recorded_pads = {} of Int32 => UInt16
@@ -433,6 +439,38 @@ module Garnet::Input
     # Records the latest gravity vector from a motion sensor.
     def motion(x : Number, y : Number, z : Number) : Nil
       @motion = {x.to_f32, y.to_f32, z.to_f32} if @live
+    end
+
+    # Records hardware metadata (name, `DeviceKind`, sensor capabilities) for gamepad *id*.
+    def gamepad_info(id : Int32, info : GamepadInfo) : Nil
+      @pad_infos[id] = info if @live
+    end
+
+    # Returns the recorded hardware metadata for gamepad *id*, or `nil`.
+    def gamepad_info?(id : Int32) : GamepadInfo?
+      @pad_infos[id]?
+    end
+
+    # Records the latest gyroscope/accelerometer reading for gamepad *id*.
+    def gamepad_motion(id : Int32, motion : GamepadMotion) : Nil
+      @pad_motions[id] = motion if @live
+    end
+
+    # Returns the latest IMU motion reading for gamepad *id*, or `nil`.
+    def gamepad_motion?(id : Int32) : GamepadMotion?
+      @pad_motions[id]?
+    end
+
+    # Queues an OS file drag-and-drop event.
+    def file_drop(paths : Enumerable(String)) : Nil
+      return unless @live
+      list = paths.to_a
+      @pending_drops << FileDropEvent.new(list) unless list.empty?
+    end
+
+    # File drag-and-drop events received on this update.
+    def dropped_files : Array(FileDropEvent)
+      @dropped_files
     end
 
     # Queues a sample for one gamepad, for callback-style hosts.
@@ -558,6 +596,8 @@ module Garnet::Input
       @touches.begin_frame
       @pad_events.clear
       @connections.clear
+      @dropped_files = @pending_drops
+      @pending_drops = [] of FileDropEvent
       @text_buffer.clear
       record_haptics(@haptics.begin_frame)
       feed_replay
@@ -566,6 +606,7 @@ module Garnet::Input
         case event
         in KeyEvent
           next if event.key.unknown?
+          @last_device_kind = DeviceKind::KeyboardMouse if event.transition.press?
           # Interceptors see releases too; gameplay gets the release only if
           # it got the press.
           claimed?(event) if event.transition.release? && @focused
@@ -576,6 +617,7 @@ module Garnet::Input
           end
         in MouseButtonEvent
           next if event.transition.repeat?
+          @last_device_kind = DeviceKind::KeyboardMouse if event.transition.press?
           @left_down = event.transition.press? if event.button.left?
           pointer = pressure(event.pointer)
           @mouse.point_with(pointer)
@@ -606,6 +648,7 @@ module Garnet::Input
             yield event
           end
         in TouchEvent
+          @last_device_kind = DeviceKind::Touch if event.phase.begin?
           claimed = claimed?(event)
           @claimed_touches.add(event.id) if claimed && event.phase.begin?
           if @claimed_touches.includes?(event.id)
@@ -704,6 +747,8 @@ module Garnet::Input
         @connections << GamepadEvent.new(id, connected)
         @haptics.support(id, HapticFeatures::None) unless connected
         unless connected
+          @pad_infos.delete(id)
+          @pad_motions.delete(id)
           if held = @pad_held.delete(id)
             GamepadButton.each { |button| @pad_events << GamepadButtonEvent.new(id, button, false) if held.bit(button.value) == 1 }
           end
@@ -719,12 +764,23 @@ module Garnet::Input
         unless changed.zero?
           GamepadButton.each do |button|
             bit = 1_u16 << button.value
-            @pad_events << GamepadButtonEvent.new(id, button, mask & bit != 0) if changed & bit != 0
+            if changed & bit != 0
+              pressed = mask & bit != 0
+              @pad_events << GamepadButtonEvent.new(id, button, pressed)
+              @last_device_kind = gamepad_kind(id) if pressed
+            end
           end
+        end
+        if pad.connected? && (pad.move[0] != 0 || pad.move[1] != 0 || pad.look[0] != 0 || pad.look[1] != 0)
+          @last_device_kind = gamepad_kind(id)
         end
         @pad_held[id] = mask
       end
       order_presses(first_event)
+    end
+
+    private def gamepad_kind(id : Int32) : DeviceKind
+      @pad_infos[id]?.try(&.kind) || DeviceKind::GenericGamepad
     end
 
     # Moves this update's presses that the host ordered to the front of its

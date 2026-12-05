@@ -361,17 +361,23 @@ module Garnet::Input
   # Priority-ordered stack of active `MappingContext`s that composes bindings,
   # evaluates triggers deterministically per tick, and applies axis modifiers.
   class ContextStack
+    getter revision = 0
     @contexts = [] of MappingContext
     @trigger_states = {} of Symbol => TriggerState
     @active_triggers = {} of Symbol => Trigger
     @active_modifiers = {} of Symbol => Array(Modifier)
     @chord_symbols = {} of String => Symbol
 
+    def empty? : Bool
+      @contexts.empty?
+    end
+
     def push(context : MappingContext) : self
       @contexts.reject! { |existing| existing.name == context.name }
       @contexts << context
       @contexts.sort_by!(&.priority)
       rebuild_metadata
+      @revision += 1
       self
     end
 
@@ -381,6 +387,7 @@ module Garnet::Input
       return unless index
       removed = @contexts.delete_at(index)
       rebuild_metadata
+      @revision += 1
       removed
     end
 
@@ -399,6 +406,7 @@ module Garnet::Input
       @active_triggers.clear
       @active_modifiers.clear
       @chord_symbols.clear
+      @revision += 1
     end
 
     # Resolves the stack into a flat `ActionMap`, with higher-priority contexts winning.
@@ -569,6 +577,30 @@ module Garnet::Input
     PlayStation
     Nintendo
     GenericGamepad
+    Touch
+
+    # Detects the controller family from hardware USB vendor/product IDs and/or
+    # the OS-reported controller name.
+    def self.detect(name : String, vendor_id : UInt16 = 0_u16, product_id : UInt16 = 0_u16) : self
+      _ = product_id
+      if detected = detect_vendor(vendor_id)
+        return detected
+      end
+      lower = name.downcase
+      return PlayStation if lower == "wireless controller" || {"dualsense", "dualshock", "playstation", "ps5", "ps4", "ps3"}.any? { |tag| lower.includes?(tag) }
+      return Nintendo if {"nintendo", "switch", "joy-con", "joycon", "pro controller", "snes"}.any? { |tag| lower.includes?(tag) }
+      return Xbox if {"xbox", "xinput", "x-box", "steam"}.any? { |tag| lower.includes?(tag) }
+      GenericGamepad
+    end
+
+    private def self.detect_vendor(vendor_id : UInt16) : self?
+      case vendor_id
+      when 0x054C_u16 then PlayStation # Sony
+      when 0x057E_u16 then Nintendo    # Nintendo
+      when 0x045E_u16 then Xbox        # Microsoft
+      when 0x28DE_u16 then Xbox        # Valve Steam Deck / Controller
+      end
+    end
   end
 
   # Maps controls and actions to platform-specific UI prompt glyph IDs.
@@ -624,7 +656,7 @@ module Garnet::Input
       face = case device
              in .play_station? then playstation_face(button) || fallback
              in .nintendo?     then nintendo_face(button) || fallback
-             in .xbox?, .generic_gamepad?, .keyboard_mouse?
+             in .xbox?, .generic_gamepad?, .keyboard_mouse?, .touch?
                fallback
              end
       "#{device_prefix(device)}.#{face}"

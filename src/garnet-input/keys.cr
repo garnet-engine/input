@@ -170,6 +170,16 @@ module Garnet::Input
   # `Actions`, matching the historical UI GLFW adapter default.
   KEYBOARD_DEVICE = 0
 
+  # Returns the `Control` for keyboard *key* on *device*.
+  def self.key(key : Key, device : Int32 = ANY_DEVICE) : Control
+    Control.new(:key, key.value, device)
+  end
+
+  # Returns the `Control` for mouse *button* on *device*.
+  def self.mouse_button(button : MouseButton, device : Int32 = ANY_DEVICE) : Control
+    Control.new(:mouse_button, button.value, device)
+  end
+
   # Returns the `Control` for a standard gamepad *button* on *device*.
   def self.button(button : GamepadButton, device : Int32 = ANY_DEVICE) : Control
     Control.new(:button, button.value, device)

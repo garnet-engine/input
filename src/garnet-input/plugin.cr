@@ -225,11 +225,16 @@ module Garnet::Input
     property global_devices : GlobalDevices
     # Consumed presses shared by the global and every player's actions.
     getter ledger = PressLedger.new
+    # Priority-ordered mapping context stack managed by this plugin.
+    getter contexts = ContextStack.new
+    # Envelope-based haptic mixer fed into `Devices#haptics`.
+    getter haptic_mixer = HapticMixer.new
 
     @feed = Feed.new(per_device: true)
     @transitions = [] of Tuple(ControlKind, Int32, Bool)
     @seats = {} of Entity => Seat
     @revision = -1
+    @context_revision = 0
     @capture : Tuple(Symbol, Int32?)? = nil
     @unassigned = [] of Int32
     @free_seats = [] of Int32
@@ -248,12 +253,14 @@ module Garnet::Input
       world.add_resource(@devices)
       world.add_resource(@actions)
       world.add_resource(@map)
-      world.schedule.add(:input, order: Int32::MIN + 100, name: "input.devices") { |w, _| process(w) }
-      world.schedule.add(:input, order: Int32::MIN + 200, name: "input.players") { |w, _| players(w) }
+      world.add_resource(@contexts)
+      world.add_resource(@haptic_mixer)
+      world.schedule.add(:input, order: Int32::MIN + 100, name: "input.devices") { |world_arg, dt| process(world_arg, dt) }
+      world.schedule.add(:input, order: Int32::MIN + 200, name: "input.players") { |world_arg, _| players(world_arg) }
       if @tick_mode.fixed?
-        world.schedule.add(:fixed_update, order: Int32::MIN, name: "input.actions") { |w, _| tick(w) }
+        world.schedule.add(:fixed_update, order: Int32::MIN, name: "input.actions") { |world_arg, _| tick(world_arg) }
       else
-        world.schedule.add(:input, order: Int32::MIN + 300, name: "input.actions") { |w, _| tick(w) }
+        world.schedule.add(:input, order: Int32::MIN + 300, name: "input.actions") { |world_arg, _| tick(world_arg) }
       end
       world.on_remove(Player) { |entity, _| @seats.delete(entity) }
       @pad_route = @devices.intercept_gamepads { |_, pad| capture_pad(pad) }
@@ -263,6 +270,8 @@ module Garnet::Input
       world.remove_resource(Devices) if world.resource?(Devices).same?(@devices)
       world.remove_resource(Actions) if world.resource?(Actions).same?(@actions)
       world.remove_resource(ActionMap) if world.resource?(ActionMap).same?(@map)
+      world.remove_resource(ContextStack) if world.resource?(ContextStack).same?(@contexts)
+      world.remove_resource(HapticMixer) if world.resource?(HapticMixer).same?(@haptic_mixer)
       @seats.clear
       @pad_route.try &.close
     end
@@ -308,7 +317,7 @@ module Garnet::Input
       !@capture.nil?
     end
 
-    private def process(world : World) : Nil
+    private def process(world : World, dt : Float64 = 0.0) : Nil
       @transitions.clear
       @devices.update do |event|
         case event
@@ -332,10 +341,12 @@ module Garnet::Input
       end
       @devices.gamepad_connections.each { |event| world.emit(event) }
       @devices.gamepad_events.each { |event| world.emit(event) }
+      @devices.dropped_files.each { |event| world.emit(event) }
       if captured = @captured_pad
         world.emit(captured)
         @captured_pad = nil
       end
+      sync_haptic_mixer(dt)
       sync_map
       pads = @devices.gamepads
       if @global_devices.seated?
@@ -351,7 +362,27 @@ module Garnet::Input
 
     private NO_TRANSITIONS = [] of Tuple(ControlKind, Int32, Bool)
 
+    private def sync_haptic_mixer(dt : Float64) : Nil
+      return unless dt.finite? && dt >= 0
+      @haptic_mixer.tick(dt.to_f32)
+      @devices.gamepads.each do |id, pad|
+        next unless pad.connected?
+        motors = @haptic_mixer.motor_speeds(id)
+        if motors.low > 0_f32 || motors.high > 0_f32
+          @devices.haptics.rumble(id, motors.low, motors.high, 50.milliseconds)
+        end
+      end
+    end
+
     private def sync_map : Nil
+      if @contexts.revision != @context_revision
+        @context_revision = @contexts.revision
+        unless @contexts.empty?
+          @contexts.apply(@actions)
+          @revision = @map.revision
+          return
+        end
+      end
       return if @map.revision == @revision
       @map.apply(@actions)
       @revision = @map.revision
@@ -422,6 +453,7 @@ module Garnet::Input
     private def tick(world : World) : Nil
       @ledger.begin_tick
       @actions.tick
+      @contexts.evaluate_triggers(@actions) unless @contexts.empty?
       @seats.each_value(&.actions.tick)
     end
   end
