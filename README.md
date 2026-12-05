@@ -320,6 +320,13 @@ analog control. The iOS host supplies gravity through `Garnet::IOS.motion`.
 ## Contexts, triggers, modifiers, haptics and prompt glyphs
 
 - `MappingContext` (`garnet-input-context-v1`) groups priority-ordered button, axis and vector bindings with optional per-action `Trigger`s (`Press`, `Hold`, `Tap`, `MultiTap`, `Chord`, `Pulse`) and per-axis `Modifier`s (`Invert`, `Scale`, `Deadzone`, `Clamp`, `Curve`).
-- `ContextStack` composes active contexts by priority (`push`, `pop`, `apply`, `evaluate_triggers`, `triggered?`, `axis`).
-- `HapticPattern` (`garnet-haptic-v1`) defines dual-motor vibration envelopes sampled over time, mixed per gamepad by `HapticMixer#play` / `#rumble` / `#tick` / `#motor_speeds`.
-- `Glyphs` maps `Control`s and `ActionMap` actions to platform-specific UI prompt glyph IDs across `DeviceKind` (`KeyboardMouse`, `Xbox`, `PlayStation`, `Nintendo`, `GenericGamepad`).
+- `ContextStack` composes active contexts by priority (`push`, `pop`, `apply`, `evaluate_triggers`, `triggered?`, `axis`), and is registered automatically as a `World` resource by `Input::Plugin`.
+- `HapticPattern` (`garnet-haptic-v1`) defines dual-motor vibration envelopes sampled over time, mixed per gamepad by `HapticMixer#play` / `#rumble` / `#tick` / `#motor_speeds` (also registered by `Input::Plugin`).
+- `Glyphs` maps `Control`s and `ActionMap` actions to platform-specific UI prompt glyph IDs across `DeviceKind` (`KeyboardMouse`, `Xbox`, `PlayStation`, `Nintendo`, `GenericGamepad`, `Touch`). `DeviceKind.detect(name, vendor_id, product_id)` detects controller families automatically, and `Devices#last_device_kind` tracks the active input family live.
+
+## Controller IMU, LEDs, adaptive triggers, multi-touch gestures and virtual controls
+
+- **Controller sensors & accessories:** `GamepadInfo` and `GamepadMotion` record hardware identity, gyro (rad/s), and accelerometer readings on `Devices#gamepad_info` / `#gamepad_motion`. `Haptics#set_led` and `#set_trigger_effect` (`TriggerEffect.off` / `.feedback` / `.weapon` / `.vibration`) forward controller LED and adaptive trigger commands through `HapticOutput` / `HapticsDriver`.
+- **Multi-touch gestures (`MultiTouchGestures`):** Recognizes taps, double-taps, long-presses, 4-way swipes (`SwipeDirection`), two-finger pinch/zoom (`pinch_scale`, `pinch_delta`), rotation (`rotation`, `rotation_delta`), and two-finger pan (`pan_delta`).
+- **On-screen virtual mobile controls (`VirtualControls`):** Combines `VirtualStick` (fixed or floating-origin analog thumbstick with deadzone), `VirtualDPad` (4/8-way), and `VirtualButton` (circular or rectangular) with multi-touch claiming (`VirtualControls#attach(devices)`) and direct `Actions` feeding (`VirtualControls#feed(actions)`).
+- **Combos, accessibility & file drops:** `SequenceTracker` tracks ordered multi-step action sequences within a tick window; `ToggleState` and `CoyoteWindow` provide hold-to-toggle and coyote-time grace windows; `Devices#file_drop` / `FileDropEvent` surface desktop drag-and-drop file paths.
