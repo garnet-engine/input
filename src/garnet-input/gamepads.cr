@@ -95,6 +95,11 @@ module Garnet::Input
     @pressed = 0_u16
     @right_trigger = false
     @right_gate = ReleaseGate.new
+    private TRIGGER_REST = 0.05_f32
+    @block_move = false
+    @block_look = false
+    @block_left = false
+    @block_right = false
 
     def initialize(@dead_zone = DEAD_ZONE, @trigger_threshold = -0.30)
       unless 0 <= @dead_zone < 1 && -1 <= @trigger_threshold < 1
@@ -128,10 +133,21 @@ module Garnet::Input
       @blocked_buttons &= @buttons
       @move = stick(state.axes[0], -state.axes[1])
       @look = stick(state.axes[2], -state.axes[3])
-      @triggers = {trigger_level(state.axes[4]), trigger_level(state.axes[5])}
+      filter_axes(state)
       @right_trigger = state.axes[5] > @trigger_threshold
       @right_gate.block if fresh
       @right_trigger_active = @right_gate.sample(@right_trigger)
+    end
+
+    private def filter_axes(state)
+      left, right = trigger_level(state.axes[4]), trigger_level(state.axes[5])
+      @block_move &&= @move != {0.0, 0.0}
+      @block_look &&= @look != {0.0, 0.0}
+      @block_left &&= left > TRIGGER_REST
+      @block_right &&= right > TRIGGER_REST
+      @move = {0.0, 0.0} if @block_move
+      @look = {0.0, 0.0} if @block_look
+      @triggers = {@block_left ? 0_f32 : left, @block_right ? 0_f32 : right}
     end
 
     @right_trigger_active = false
@@ -197,6 +213,21 @@ module Garnet::Input
       haptics.features(id)
     end
 
+    # Consume the entire sample after routing a full-screen menu. Each
+    # held control must independently return to rest before gameplay can
+    # see it again, even if the menu closes during this sample.
+    def claim_all : Nil
+      @blocked_buttons |= @buttons
+      @pressed = 0_u16
+      @block_move ||= @move != {0.0, 0.0}
+      @block_look ||= @look != {0.0, 0.0}
+      @block_left ||= @triggers[0] > TRIGGER_REST
+      @block_right ||= @triggers[1] > TRIGGER_REST
+      @move = @look = {0.0, 0.0}
+      @triggers = {0_f32, 0_f32}
+      suppress_right_trigger
+    end
+
     def suppress_right_trigger : Nil
       @right_gate.block if @right_trigger
       @right_trigger_active = false
@@ -219,7 +250,6 @@ module Garnet::Input
     @device : Int32?
     @forwarded = 0_u16
     @trigger_gates = {ReleaseGate.new, ReleaseGate.new}
-    private TRIGGER_REST = 0.05_f32
 
     def initialize(@actions : Actions, &@route : Int32, Gamepad ->)
       super()

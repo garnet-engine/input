@@ -270,6 +270,11 @@ Omit the route block for gameplay alone. Bind button controls by
 look X/Y after radial dead-zone processing, with up positive. Axes 4–5
 are left and right trigger levels from zero to one. Each trigger rearms
 once it returns within five percent of rest after attach or focus loss.
+For a full-screen menu, route navigation first and call `pad.claim_all` on
+each captured sample, including the one that dismisses the menu. Buttons
+stay blocked until released. Each stick and trigger resumes independently
+after returning to its dead zone or rest position.
+
 A UI route can use `pad.claim(button) { handled }` before gameplay receives transitions.
 Call `pads.blur` when focus is lost, including while polling is paused.
 The application selects the menu device, seat assignments, and bindings.
