@@ -87,3 +87,39 @@ it "drops disconnected pad axes from recordings while preserving other device in
   pads.disconnect(0)
   actions.record_tick.analog.keys.map(&.device).uniq.should eq([1])
 end
+
+it "captures held and new controls through menu dismissal until each returns to rest" do
+  actions = I::Actions.new
+  actions.bind(:jump, [I::Control.new(:button, 0, 7)])
+  actions.bind_axis(:x, analog: [I::Analog.new(I::Control.new(:axis, 0, 7))])
+  menu = false
+  pad = I::ActionGamepad.new(actions) { |_, device| device.claim_all if menu }
+  down = I::GamepadSample.new(1_u16, StaticArray[1_f32, 0_f32, 1_f32, 0_f32, 1_f32, 1_f32])
+  pad.sample(7, I::GamepadSample::NEUTRAL)
+  pad.sample(7, down)
+  actions.tick
+  actions.held?(:jump).should be_true
+  menu = true
+  2.times do
+    pad.sample(7, down)
+    actions.tick
+    actions.held?(:jump).should be_false
+    actions.axis(:x).should eq(0_f32)
+    pad.look.should eq({0.0, 0.0})
+    pad.triggers.should eq({0_f32, 0_f32})
+    pad.right_trigger?.should be_false
+    menu = false
+  end
+  pad.sample(7, I::GamepadSample.new(0_u16, StaticArray[0_f32, 0_f32, 1_f32, 0_f32, -1_f32, 1_f32]))
+  pad.sample(7, down)
+  actions.tick
+  actions.pressed?(:jump).should be_true
+  actions.axis(:x).should eq(1_f32)
+  pad.look.should eq({0.0, 0.0})
+  pad.triggers.should eq({1_f32, 0_f32})
+  pad.sample(7, I::GamepadSample::NEUTRAL)
+  pad.sample(7, down)
+  pad.look.should eq({1.0, 0.0})
+  pad.triggers.should eq({1_f32, 1_f32})
+  pad.right_trigger?.should be_true
+end
