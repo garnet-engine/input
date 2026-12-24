@@ -19,7 +19,7 @@ module Garnet::Input
   record ScrollEvent, dx : Float32, dy : Float32, x : Float32, y : Float32
 
   # Text typed by the user, after keyboard layout and IME processing.
-  record TextEvent, text : String
+  record TextEvent, text : String, preedit : Bool = false
 
   # A touch contact in logical coordinates. *id* is stable for one contact.
   # *pointer* tells a finger from a pen (Apple Pencil) and carries force and
@@ -424,6 +424,11 @@ module Garnet::Input
       @queue << TextEvent.new(value.to_s) if @live
     end
 
+    # Offers a composition preview to editors only. An empty string clears it.
+    def text_preedit(value : String) : Nil
+      @queue << TextEvent.new(value, preedit: true) if @live
+    end
+
     # Queues a touch transition in logical coordinates. *pointer* carries
     # force, tilt and the pen type for a stylus on the screen.
     def touch(id : UInt64, phase : TouchPhase, x : Number, y : Number, pointer : PointerInfo = PointerInfo::TOUCH) : Nil
@@ -643,7 +648,7 @@ module Garnet::Input
             yield positioned
           end
         in TextEvent
-          unless !@focused || claimed?(event)
+          unless !@focused || claimed?(event) || event.preedit
             @text_buffer << event.text
             yield event
           end

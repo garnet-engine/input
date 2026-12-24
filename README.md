@@ -5,6 +5,11 @@ and an ECS plugin that makes input an engine service. Host adapters
 (`garnet-engine/desktop`, the iOS app plugin, or your own) feed raw input;
 games read actions.
 
+Hosts send provisional input with `devices.text_preedit(value)` and clear
+it with an empty string. Interceptors see these `TextEvent` values with
+`preedit` set, including during tape playback. Only committed input from
+`devices.text(value)` can reach gameplay events and the frame text buffer.
+
 ## Input plugin
 
 ```crystal

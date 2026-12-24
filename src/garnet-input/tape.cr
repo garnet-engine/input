@@ -252,7 +252,7 @@ module Garnet::Input
             json.number event.x; json.number event.y
           end
         in TextEvent
-          json.string "text"; json.string event.text
+          json.string(event.preedit ? "preedit" : "text"); json.string event.text
         in TouchEvent
           json.string "touch"; json.number event.id.to_i64!; json.number event.phase.value; json.number event.x; json.number event.y
           write_pointer(json, event.pointer, PointerInfo::TOUCH)
@@ -299,6 +299,8 @@ module Garnet::Input
       when "scroll"
         x, y = list.size > 4 ? {number(list[3]), number(list[4])} : {nan, nan}
         ScrollEvent.new(number(list[1]), number(list[2]), x, y)
+      when "preedit"
+        TextEvent.new(list[1].as_s, preedit: true)
       when "text"
         TextEvent.new(list[1].as_s)
       when "touch"
