@@ -172,3 +172,31 @@ describe I::Tape do
     claims.should eq([I::Key::Tab, I::Key::Tab])
   end
 end
+
+it "replays marked text to interceptors without emitting draft text to gameplay" do
+  world = Garnet::World.new
+  plugin = world.add_plugin(I::Plugin.new(tick_mode: :frame))
+  events = events_of(world)
+  plugin.record
+  devices = plugin.devices
+  devices.text_preedit("に")
+  devices.text_preedit("にほん")
+  devices.text_preedit("")
+  devices.text("日本")
+  world.frame(0_f32)
+  events.should eq([I::TextEvent.new("日本")])
+  devices.text.should eq("日本")
+
+  replay, playback = replay_world(I::Tape.from_json(plugin.recording.not_nil!.to_json))
+  previews = [] of String
+  playback.devices.intercept do |event|
+    previews << event.text if event.is_a?(I::TextEvent) && event.preedit
+    false
+  end
+  replay.frame(0_f32)
+  previews.should eq(["に", "にほん", ""])
+  playback.devices.text.should eq("日本")
+ensure
+  world.try &.close
+  replay.try &.close
+end
